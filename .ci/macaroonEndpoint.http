@@ -1,0 +1,117 @@
+### Macaroon revocation end-to-end test (WebDAV door)
+# Covers: upload a file, issue a macaroon for it, use the macaroon, revoke it,
+# verify that revocation is idempotent, verify that the revoked macaroon is rejected,
+# verify that a malformed revocation request is refused, and clean up the file.
+#
+# The frontend door currently has no revocation endpoint (it only verifies macaroons),
+# so a frontend variant of this file will be added once that endpoint exists.
+#
+# Revoking another user's macaroon (403) is not exercised: the CI environment provides
+# only one non-admin identity, so there is no second user whose macaroon could be used.
+
+
+### Upload a file to the WebDAV door
+PUT {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/octet-stream
+
+< /README.md
+
+> {%
+    client.test("Successful file upload", function() {
+        client.assert(response.status === 201, "Expected 201, got " + response.status);
+    });
+%}
+
+
+### Issue a macaroon for the uploaded file
+POST {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/macaroon-request
+
+{"validity": "PT1H"}
+
+> {%
+    client.test("Successful macaroon request", function() {
+        client.assert(response.status === 200, "Expected 200, got " + response.status);
+        client.assert(response.body.macaroon != null, "macaroon not found");
+        client.assert(response.body.uri.targetWithMacaroon != null, "targetWithMacaroon not found");
+        client.global.set("macaroon", response.body.macaroon);
+    });
+%}
+
+
+### Use the macaroon to download the file
+GET {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Bearer {{macaroon}}
+
+> {%
+    client.test("Successful download with macaroon", function() {
+        client.assert(response.status === 200, "Expected 200, got " + response.status);
+        client.assert(response.body.length > 0, "Body is empty");
+    });
+%}
+
+
+### Revoke the macaroon
+POST {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/macaroon-revocation
+
+{"macaroon": "{{macaroon}}"}
+
+> {%
+    client.test("Successful macaroon revocation", function() {
+        client.assert(response.status === 204, "Expected 204, got " + response.status);
+    });
+%}
+
+
+### Revoke the same macaroon again (idempotent)
+POST {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/macaroon-revocation
+
+{"macaroon": "{{macaroon}}"}
+
+> {%
+    client.test("Repeated macaroon revocation", function() {
+        client.assert(response.status === 204, "Expected 204, got " + response.status);
+    });
+%}
+
+
+### The revoked macaroon is no longer accepted
+GET {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Bearer {{macaroon}}
+
+> {%
+    client.test("Revoked macaroon is rejected", function() {
+        client.assert(response.status === 401, "Expected 401, got " + response.status);
+    });
+%}
+
+
+### A value that is not a macaroon is refused
+POST {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/macaroon-revocation
+
+{"macaroon": "not-a-macaroon"}
+
+> {%
+    client.test("Malformed macaroon is refused", function() {
+        client.assert(response.status === 400, "Expected 400, got " + response.status);
+    });
+%}
+
+
+### Delete the uploaded file
+DELETE {{webdav-door}}/data/pool-a/macaroon-revocation-testfile
+Authorization: Basic {{username}} {{password}}
+
+> {%
+    client.test("Successful file deletion", function() {
+        client.assert(response.status === 204, "Expected 204, got " + response.status);
+    });
+%}
