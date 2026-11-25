@@ -82,9 +82,9 @@ import org.slf4j.LoggerFactory;
 /**
  * Handle HTTP-based requests to create a macaroon.
  */
-public class MacaroonRequestFilter implements Filter, CellIdentityAware {
+public class MacaroonHttpFilter implements Filter, CellIdentityAware {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(MacaroonRequestFilter.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(MacaroonHttpFilter.class);
 
     private static final String REQUEST_MIMETYPE = "application/macaroon-request";
     private static final String RESPONSE_MIMETYPE = "application/json";

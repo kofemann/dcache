@@ -31,16 +31,16 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.junit.Before;
 import org.junit.Test;
 
-public class MacaroonRequestFilterTest {
+public class MacaroonHttpFilterTest {
 
-    private MacaroonRequestFilter filter;
+    private MacaroonHttpFilter filter;
     private HttpServletRequest request;
     private HttpServletResponse response;
     private FilterChain chain;
 
     @Before
     public void setUp() {
-        filter = new MacaroonRequestFilter();
+        filter = new MacaroonHttpFilter();
         filter.setCellAddress(new CellAddressCore("webdav", "test"));
         request = mock(HttpServletRequest.class);
         when(request.getRemoteAddr()).thenReturn("192.0.2.1");

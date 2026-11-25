@@ -650,7 +650,7 @@
                 <list merge="true">
                     <bean class="org.dcache.util.jetty.ServletContextFactoryBean$FilterEntry">
                         <property name="filter">
-                            <bean class="org.dcache.webdav.macaroons.MacaroonRequestFilter">
+                            <bean class="org.dcache.webdav.macaroons.MacaroonHttpFilter">
                                 <property name="macaroonProcessor" ref="macaroon-processor"/>
                                 <property name="maximumLifetime"
                                           value="#{T(java.util.concurrent.TimeUnit).MILLISECONDS.convert(
