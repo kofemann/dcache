@@ -486,7 +486,7 @@
     </bean>
 
     <bean id="authentication-filter" class="org.dcache.http.AuthenticationFilter">
-        <property name="loginStrategy" ref="cache-login-strategy"/>
+        <property name="loginStrategy" ref="door-login-strategy"/>
         <property name="readOnly" value="${webdav.authz.readonly}"/>
         <property name="enableBasicAuthentication" value="${webdav.authn.basic}"/>
         <property name="enableSpnegoAuthentication" value="${webdav.authn.spnego}"/>
@@ -629,14 +629,30 @@
     </bean>
 
     <beans profile="macaroons-true">
+        <bean id="macaroon-revocations" class="org.dcache.macaroons.ZookeeperRevocations">
+            <description>The list of revoked macaroons, shared through Zookeeper</description>
+            <property name="maxEntries"
+                      value="${webdav.macaroons.revocation.max-entries}"/>
+            <property name="maxEntriesPerUser"
+                      value="${webdav.macaroons.revocation.max-entries-per-user}"/>
+        </bean>
+
+        <bean id="door-login-strategy" class="org.dcache.auth.MacaroonRevocationLoginStrategy">
+            <description>Rejects revoked macaroons, ahead of the login cache</description>
+            <constructor-arg ref="cache-login-strategy"/>
+            <constructor-arg ref="macaroon-revocations"/>
+        </bean>
+
         <bean id="macaroon-processor" class="org.dcache.macaroons.MacaroonProcessor">
             <description>Facade for handling macaroon creation and verification</description>
+            <property name="revocations" ref="macaroon-revocations"/>
             <property name="secretHandler">
                 <bean id="macaroon-secret-handler" class="org.dcache.macaroons.ZookeeperSecretHandler">
                     <property name="executor" ref="scheduled-thread-pool"/>
                     <property name="zookeeperSecretStorage">
                         <bean class="org.dcache.macaroons.ZookeeperSecretStorage"/>
                     </property>
+                    <property name="macaroonRevocations" ref="macaroon-revocations"/>
                     <property name="expirationPeriod"
                               value="${webdav.macaroons.expired-removal-period}"/>
                     <property name="expirationPeriodUnit"
@@ -652,6 +668,7 @@
                         <property name="filter">
                             <bean class="org.dcache.webdav.macaroons.MacaroonHttpFilter">
                                 <property name="macaroonProcessor" ref="macaroon-processor"/>
+                                <property name="macaroonRevocations" ref="macaroon-revocations"/>
                                 <property name="maximumLifetime"
                                           value="#{T(java.util.concurrent.TimeUnit).MILLISECONDS.convert(
                                                  ${webdav.macaroons.max-lifetime},
@@ -688,6 +705,8 @@
     </beans>
 
     <beans profile="macaroons-false">
+        <alias name="cache-login-strategy" alias="door-login-strategy"/>
+
         <bean id="webdav-context" parent="webdav-context-template"/>
 
         <bean id="union-login-strategy" class="org.dcache.auth.UnionLoginStrategy">

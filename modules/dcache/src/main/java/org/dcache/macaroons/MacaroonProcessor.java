@@ -3,6 +3,7 @@ package org.dcache.macaroons;
 import static com.google.common.base.Preconditions.checkArgument;
 import static org.dcache.macaroons.CaveatValues.asIdentityCaveatValue;
 
+import com.github.nitram509.jmacaroons.CaveatPacket;
 import com.github.nitram509.jmacaroons.Macaroon;
 import com.github.nitram509.jmacaroons.MacaroonsBuilder;
 import com.github.nitram509.jmacaroons.MacaroonsConstants;
@@ -13,9 +14,12 @@ import com.google.common.hash.Hashing;
 import java.net.InetAddress;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
+import java.util.List;
 import org.dcache.util.Strings;
 import org.dcache.util.spring.Required;
 import org.slf4j.Logger;
@@ -37,6 +41,7 @@ public class MacaroonProcessor {
     private final SecureRandom random = new SecureRandom();
 
     private SecretHandler _secretHandler;
+    private MacaroonRevocations _revocations;
 
     class CaveatMacaroonsBuilder extends MacaroonsBuilder {
 
@@ -75,6 +80,14 @@ public class MacaroonProcessor {
     @Required
     public void setSecretHandler(SecretHandler supplier) {
         _secretHandler = supplier;
+    }
+
+    /**
+     * Accept a list of revoked macaroons. This is optional: without it, no macaroon is considered
+     * revoked.
+     */
+    public void setRevocations(MacaroonRevocations revocations) {
+        _revocations = revocations;
     }
 
     private IdentifiedSecret newSecret() {
@@ -161,7 +174,129 @@ public class MacaroonProcessor {
 
         MacaroonContext context = contextExtractor.getContext();
         context.setSignature(macaroon.signature);
+
+        if (_revocations != null && context.getIssueId() != null
+              && _revocations.isRevoked(context.getIssueId())) {
+            throw new InvalidMacaroonException("Revoked macaroon [" + context.getId() + "]");
+        }
+
         return context;
+    }
+
+    /**
+     * Verify that the supplied serialised macaroon was issued by dCache, without checking any of
+     * the restrictions encoded in its caveats. This allows a macaroon to be revoked even if it has
+     * expired or may only be used from a different client address.
+     *
+     * @return the identity and other details encoded in the macaroon's caveats.
+     * @throws InvalidMacaroonException if the macaroon is not a valid dCache macaroon.
+     */
+    public MacaroonContext verifyMacaroon(String serialisedMacaroon)
+          throws InvalidMacaroonException {
+        Macaroon macaroon;
+        try {
+            macaroon = MacaroonsBuilder.deserialize(serialisedMacaroon);
+        } catch (RuntimeException e) {
+            throw new InvalidMacaroonException("Not a macaroon: " + e.getMessage());
+        }
+
+        byte[] secret = _secretHandler.findSecret(macaroon.identifier);
+        if (secret == null) {
+            throw new InvalidMacaroonException("Unknown secret for macaroon");
+        }
+
+        MacaroonsVerifier verifier = new MacaroonsVerifier(macaroon);
+        verifier.satisfyGeneral(c -> true);
+        if (!verifier.isValid(secret)) {
+            throw new InvalidMacaroonException("Invalid macaroon signature");
+        }
+
+        return extractClaims(macaroon);
+    }
+
+    private MacaroonContext extractClaims(Macaroon macaroon) throws InvalidMacaroonException {
+        MacaroonContext context = new MacaroonContext();
+        boolean haveIdentity = false;
+        boolean haveCaveats = false;
+
+        for (CaveatPacket packet : macaroon.caveatPackets) {
+            if (packet.getType() != CaveatPacket.Type.cid) {
+                continue;
+            }
+
+            try {
+                Caveat caveat = new Caveat(packet.getValueAsText());
+                switch (caveat.getType()) {
+                    case ISSUE_ID:
+                        /* Anyone may append caveats, so only the one dCache issued counts. */
+                        if (haveCaveats) {
+                            throw new InvalidMacaroonException("iid is not the first caveat");
+                        }
+                        context.updateIssueId(caveat.getValue());
+                        break;
+                    case IDENTITY:
+                        CaveatValues.parseIdentityCaveatValue(context, caveat.getValue());
+                        haveIdentity = true;
+                        break;
+                    case BEFORE:
+                        /* The first is from when dCache issued the macaroon.  Later ones only
+                         * shorten the life of a derived macaroon, not of those sharing its iid.
+                         */
+                        if (context.getExpiry().isEmpty()) {
+                            context.updateExpiry(Instant.parse(caveat.getValue()));
+                        }
+                        break;
+                    default:
+                        break;
+                }
+                haveCaveats = true;
+            } catch (IllegalArgumentException e) {
+                throw new InvalidMacaroonException("Bad caveat: " + e.getMessage());
+            } catch (InvalidCaveatException | DateTimeParseException e) {
+                // Ignore caveats that are not relevant or that cannot be parsed.
+                LOGGER.debug("Ignoring caveat: {}", e.toString());
+            }
+        }
+
+        if (!haveIdentity) {
+            throw new InvalidMacaroonException("Missing identity caveat");
+        }
+
+        context.setSignature(macaroon.signature);
+        return context;
+    }
+
+    /**
+     * Provide the values of all iid caveats of a token, without verifying the token.  The result
+     * must only be used to reject a token, never to accept one.
+     *
+     * @return the iid values, or an empty list if the token is not a macaroon.
+     */
+    public static List<String> unverifiedIssueIds(String token) {
+        Macaroon macaroon;
+        try {
+            macaroon = MacaroonsBuilder.deserialize(token);
+        } catch (RuntimeException e) {
+            // jmacaroons tends to throw "random" RuntimeException exceptions on bad input
+            return List.of();
+        }
+
+        List<String> ids = new ArrayList<>();
+        for (CaveatPacket packet : macaroon.caveatPackets) {
+            if (packet.getType() != CaveatPacket.Type.cid) {
+                continue;
+            }
+
+            try {
+                Caveat caveat = new Caveat(packet.getValueAsText());
+                if (caveat.hasType(CaveatType.ISSUE_ID)) {
+                    ids.add(caveat.getValue());
+                }
+            } catch (InvalidCaveatException e) {
+                LOGGER.debug("Ignoring caveat: {}", e.toString());
+            }
+        }
+        return ids;
     }
 
     /**

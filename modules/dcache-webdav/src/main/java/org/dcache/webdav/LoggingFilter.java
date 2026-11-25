@@ -53,6 +53,7 @@ public class LoggingFilter extends AbstractLoggingFilter {
 
         log.add("transaction", getTransaction(request));
         log.add("request.macaroon-request", MacaroonHttpFilter.getMacaroonRequest(request));
+        log.add("request.macaroon-revocation", MacaroonHttpFilter.getMacaroonRevocation(request));
         log.add("response.macaroon-id", MacaroonHttpFilter.getMacaroonId(request));
         log.add("tpc.credential", CopyFilter.getTpcCredential(request));
         log.add("tpc.error", CopyFilter.getTpcError(request));

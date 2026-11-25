@@ -405,7 +405,7 @@
 
   <bean id="authentication-filter" class="org.dcache.http.AuthenticationFilter">
     <description>Filter that authenticates a request</description>
-    <property name="loginStrategy" ref="cache-login-strategy"/>
+    <property name="loginStrategy" ref="door-login-strategy"/>
     <property name="readOnly" value="${frontend.authz.readonly}"/>
     <property name="enableBasicAuthentication" value="${frontend.authn.basic}"/>
     <property name="realm" value="${frontend.authn.realm}"/>
@@ -724,7 +724,7 @@
       <property name="issuer" value="${frontend.authn.oidc.issuer}"/>
       <property name="oidcDiscovery" ref="oidcDiscovery"/>
       <property name="readOnly" value="${frontend.authz.readonly}"/>
-      <property name="loginStrategy" ref="cache-login-strategy"/>
+      <property name="loginStrategy" ref="door-login-strategy"/>
     </bean>
 
     <bean class="org.dcache.restful.resources.labels.LabelsResources" scope="request"/>
@@ -773,8 +773,23 @@
     </bean>
 
     <beans profile="macaroons-true">
+        <bean id="macaroon-revocations" class="org.dcache.macaroons.ZookeeperRevocations">
+            <description>The list of revoked macaroons, shared through Zookeeper</description>
+            <property name="maxEntries"
+                      value="${frontend.macaroons.revocation.max-entries}"/>
+            <property name="maxEntriesPerUser"
+                      value="${frontend.macaroons.revocation.max-entries-per-user}"/>
+        </bean>
+
+        <bean id="door-login-strategy" class="org.dcache.auth.MacaroonRevocationLoginStrategy">
+            <description>Rejects revoked macaroons, ahead of the login cache</description>
+            <constructor-arg ref="cache-login-strategy"/>
+            <constructor-arg ref="macaroon-revocations"/>
+        </bean>
+
         <bean id="macaroon-processor" class="org.dcache.macaroons.MacaroonProcessor">
             <description>Facade for handling macaroon creation and verification</description>
+            <property name="revocations" ref="macaroon-revocations"/>
             <property name="secretHandler">
                 <bean class="org.dcache.macaroons.ZookeeperSecretHandler">
                     <description>Handle creation, distribution and disposal of secrets using zookeeper</description>
@@ -782,6 +797,7 @@
                     <property name="zookeeperSecretStorage">
                         <bean class="org.dcache.macaroons.ZookeeperSecretStorage"/>
                     </property>
+                    <property name="macaroonRevocations" ref="macaroon-revocations"/>
                     <property name="expirationPeriod"
                               value="${frontend.macaroons.expired-removal-period}"/>
                     <property name="expirationPeriodUnit"
@@ -809,6 +825,8 @@
     </beans>
 
     <beans profile="macaroons-false">
+        <alias name="cache-login-strategy" alias="door-login-strategy"/>
+
         <bean id="union-login-strategy" class="org.dcache.auth.UnionLoginStrategy">
             <description>Process anonymous login requests</description>
             <property name="loginStrategies">

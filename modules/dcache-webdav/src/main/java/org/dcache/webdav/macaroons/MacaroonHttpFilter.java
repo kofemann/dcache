@@ -21,7 +21,10 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Strings.emptyToNull;
 import static com.google.common.base.Strings.nullToEmpty;
 import static jakarta.servlet.http.HttpServletResponse.SC_BAD_REQUEST;
+import static jakarta.servlet.http.HttpServletResponse.SC_FORBIDDEN;
 import static jakarta.servlet.http.HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
+import static jakarta.servlet.http.HttpServletResponse.SC_NO_CONTENT;
+import static jakarta.servlet.http.HttpServletResponse.SC_SERVICE_UNAVAILABLE;
 import static jakarta.servlet.http.HttpServletResponse.SC_UNAUTHORIZED;
 import static java.lang.Boolean.TRUE;
 import static org.dcache.macaroons.CaveatType.BEFORE;
@@ -71,8 +74,12 @@ import org.dcache.http.PathMapper;
 import org.dcache.macaroons.Caveat;
 import org.dcache.macaroons.InternalErrorException;
 import org.dcache.macaroons.InvalidCaveatException;
+import org.dcache.macaroons.InvalidMacaroonException;
 import org.dcache.macaroons.MacaroonContext;
 import org.dcache.macaroons.MacaroonProcessor;
+import org.dcache.macaroons.MacaroonRevocations;
+import org.dcache.macaroons.MacaroonRevocations.RevocationRecord;
+import org.dcache.macaroons.RevocationLimitException;
 import org.dcache.util.NDC;
 import org.dcache.util.spring.Required;
 import org.json.JSONObject;
@@ -80,21 +87,25 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Handle HTTP-based requests to create a macaroon.
+ * Handle HTTP-based requests to create or revoke a macaroon.
  */
 public class MacaroonHttpFilter implements Filter, CellIdentityAware {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MacaroonHttpFilter.class);
 
     private static final String REQUEST_MIMETYPE = "application/macaroon-request";
+    private static final String REVOCATION_MIMETYPE = "application/macaroon-revocation";
     private static final String RESPONSE_MIMETYPE = "application/json";
 
     private static final String MACAROON_REQUEST_ATTRIBUTE = "org.dcache.macaroon-request";
     private static final String MACAROON_ID_ATTRIBUTE = "org.dcache.macaroon-id";
+    private static final String MACAROON_REVOCATION_ATTRIBUTE = "org.dcache.macaroon-revocation";
 
     private static final int JSON_RESPONSE_INDENTATION = 4;
+    private static final int SC_TOO_MANY_REQUESTS = 429;
 
     private MacaroonProcessor _processor;
+    private MacaroonRevocations _revocations;
     private PathMapper _pathMapper;
     private CellAddressCore _myAddress;
     private Duration _maximumLifetime;
@@ -110,9 +121,19 @@ public class MacaroonHttpFilter implements Filter, CellIdentityAware {
         return result == null ? null : String.valueOf(result);
     }
 
+    public static String getMacaroonRevocation(HttpServletRequest request) {
+        Object result = request.getAttribute(MACAROON_REVOCATION_ATTRIBUTE);
+        return result == null ? null : String.valueOf(result);
+    }
+
     @Required
     public void setMacaroonProcessor(MacaroonProcessor processor) {
         _processor = processor;
+    }
+
+    @Required
+    public void setMacaroonRevocations(MacaroonRevocations revocations) {
+        _revocations = revocations;
     }
 
     @Required
@@ -150,11 +171,16 @@ public class MacaroonHttpFilter implements Filter, CellIdentityAware {
         HttpServletResponse response = (HttpServletResponse) servletResponse;
         try (CDC ignored = CDC.reset(_myAddress)) {
             NDC.push("macaroon-request " + request.getRemoteAddr());
-            if (request.getMethod().equals("POST") &&
-                  Objects.equals(request.getContentType(), REQUEST_MIMETYPE)) {
-                String target = request.getServletPath() + nullToEmpty(request.getPathInfo());
-                handleMacaroonRequest(target, request, response);
-                return;
+            if (request.getMethod().equals("POST")) {
+                if (Objects.equals(request.getContentType(), REQUEST_MIMETYPE)) {
+                    String target = request.getServletPath() + nullToEmpty(request.getPathInfo());
+                    handleMacaroonRequest(target, request, response);
+                    return;
+                }
+                if (Objects.equals(request.getContentType(), REVOCATION_MIMETYPE)) {
+                    handleMacaroonRevocation(request, response);
+                    return;
+                }
             }
         }
         chain.doFilter(request, response);
@@ -180,6 +206,99 @@ public class MacaroonHttpFilter implements Filter, CellIdentityAware {
             }
         } catch (IOException e) {
             LOGGER.error("Failed to send output: {}", e.toString());
+        }
+    }
+
+    private void handleMacaroonRevocation(HttpServletRequest request,
+          HttpServletResponse response) {
+        try {
+            try {
+                String id = revokeMacaroon(request);
+
+                request.setAttribute(MACAROON_REVOCATION_ATTRIBUTE, id);
+                response.setStatus(SC_NO_CONTENT);
+            } catch (ErrorResponseException e) {
+                response.sendError(e.getStatus(), e.getMessage());
+            } catch (RuntimeException e) {
+                LOGGER.error("Bug detected", e);
+                response.sendError(SC_INTERNAL_SERVER_ERROR);
+            }
+        } catch (IOException e) {
+            LOGGER.error("Failed to send output: {}", e.toString());
+        }
+    }
+
+    private String revokeMacaroon(HttpServletRequest request) throws ErrorResponseException {
+        checkValidRequest(request.isSecure(), "Not secure transport");
+
+        Subject subject = getSubject();
+        if (Subjects.isNobody(subject)) {
+            throw new ErrorResponseException(SC_UNAUTHORIZED, "Authentication required");
+        }
+        boolean isAdmin = Subjects.hasAdminRole(subject);
+
+        RevocationRequest revocationRequest = parseRevocationJSON(request);
+
+        Optional<String> serialisedMacaroon = revocationRequest.getMacaroon();
+        Optional<String> iid = revocationRequest.getId();
+        if (serialisedMacaroon.isPresent() == iid.isPresent()) {
+            throw new ErrorResponseException(SC_BAD_REQUEST,
+                  "Request must contain exactly one of 'macaroon' or 'id'");
+        }
+
+        if (serialisedMacaroon.isPresent()) {
+            MacaroonContext context;
+            try {
+                context = _processor.verifyMacaroon(serialisedMacaroon.get());
+            } catch (InvalidMacaroonException e) {
+                throw new ErrorResponseException(SC_BAD_REQUEST, e.getMessage());
+            }
+
+            if (context.getIssueId() == null) {
+                throw new ErrorResponseException(SC_BAD_REQUEST, "Macaroon has no iid caveat");
+            }
+            if (!isAdmin && context.getUid() != Subjects.getUid(subject)) {
+                throw new ErrorResponseException(SC_FORBIDDEN,
+                      "Macaroon belongs to another user");
+            }
+
+            RevocationRecord record = new RevocationRecord(context.getIssueId(), context.getId(),
+                  context.getUid(), context.getUsername(),
+                  context.getExpiry().orElse(Instant.MAX), Instant.now());
+            revoke(record, isAdmin);
+            return record.id();
+        }
+
+        if (!isAdmin) {
+            throw new ErrorResponseException(SC_FORBIDDEN,
+                  "Revoking a macaroon by id requires an admin role");
+        }
+        if (iid.get().isBlank()) {
+            throw new ErrorResponseException(SC_BAD_REQUEST, "Empty id");
+        }
+
+        /* Without the macaroon, the expiry is unknown.  Use the maximum macaroon lifetime, so the
+         * entry is eventually removed.
+         */
+        Instant now = Instant.now();
+        RevocationRecord record = new RevocationRecord(iid.get(), iid.get(),
+              Subjects.getUid(subject), Subjects.getUserName(subject), now.plus(_maximumLifetime),
+              now);
+        revoke(record, true);
+        return record.iid();
+    }
+
+    private void revoke(RevocationRecord record, boolean isAdmin) throws ErrorResponseException {
+        try {
+            _revocations.revoke(record, isAdmin);
+        } catch (RevocationLimitException e) {
+            if (e.isPerUserLimit()) {
+                throw new ErrorResponseException(SC_TOO_MANY_REQUESTS, e.getMessage());
+            }
+            throw new ErrorResponseException(SC_SERVICE_UNAVAILABLE, e.getMessage());
+        } catch (Exception e) {
+            LOGGER.error("Failed to revoke macaroon: {}", e.toString());
+            throw new ErrorResponseException(SC_INTERNAL_SERVER_ERROR, "Failed to revoke macaroon");
         }
     }
 
@@ -369,6 +488,46 @@ public class MacaroonHttpFilter implements Filter, CellIdentityAware {
 
         public Optional<String> getValidity() {
             return Optional.ofNullable(validity);
+        }
+    }
+
+    private RevocationRequest parseRevocationJSON(HttpServletRequest request)
+          throws ErrorResponseException {
+        RevocationRequest revocationRequest;
+
+        try {
+            String requestEntity = CharStreams.toString(request.getReader());
+            revocationRequest = new GsonBuilder().create().fromJson(requestEntity,
+                  RevocationRequest.class);
+        } catch (IOException e) {
+            throw new ErrorResponseException(SC_BAD_REQUEST,
+                  "Failed to read JSON request: " + e.getMessage());
+        } catch (JsonParseException e) {
+            throw new ErrorResponseException(SC_BAD_REQUEST,
+                  "Unable to parse JSON: " + e.getMessage());
+        }
+
+        if (revocationRequest == null) {
+            throw new ErrorResponseException(SC_BAD_REQUEST, "Missing request body");
+        }
+
+        return revocationRequest;
+    }
+
+    /**
+     * Pure data class to encapsulate a revocation request's JSON data.
+     */
+    private static class RevocationRequest {
+
+        private String macaroon;
+        private String id;
+
+        public Optional<String> getMacaroon() {
+            return Optional.ofNullable(macaroon);
+        }
+
+        public Optional<String> getId() {
+            return Optional.ofNullable(id);
         }
     }
 

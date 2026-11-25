@@ -58,6 +58,7 @@ public class ZookeeperSecretHandler implements SecretHandler,
     private final String zkPath = ZKPaths.makePath(ZK_MACAROONS, "leader");
 
     private ZookeeperSecretStorage secrets;
+    private MacaroonRevocations revocations;
     private long expirationPeriod;
     private TimeUnit expirationPeriodUnit;
     private ScheduledExecutorService executor;
@@ -72,7 +73,7 @@ public class ZookeeperSecretHandler implements SecretHandler,
     private class LeaderListener implements LeaderLatchListener {
 
         private final Runnable expirationTask = new FireAndForgetTask(
-              secrets::removeExpiredSecrets);
+              ZookeeperSecretHandler.this::removeExpired);
         private ScheduledFuture<?> expirationFuture;
 
         @Override
@@ -126,6 +127,16 @@ public class ZookeeperSecretHandler implements SecretHandler,
     @Required
     public void setZookeeperSecretStorage(ZookeeperSecretStorage storage) {
         secrets = storage;
+    }
+
+    @Required
+    public void setMacaroonRevocations(MacaroonRevocations revocations) {
+        this.revocations = revocations;
+    }
+
+    private void removeExpired() {
+        secrets.removeExpiredSecrets();
+        revocations.removeExpired();
     }
 
     @Override

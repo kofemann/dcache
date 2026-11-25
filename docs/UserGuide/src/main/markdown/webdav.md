@@ -16,6 +16,7 @@ Chapter 7. WebDAV
     + [Adding extra caveats](#adding-extra-caveats)
     + [Understanding dCache caveats](#understanding-dcache-caveats)
     + [Requesting a macaroon with caveats](#requesting-a-macaroon-with-caveats)
+    + [Revoking a macaroon](#revoking-a-macaroon)
 + [Third-party transfers](#third-party-transfers)
     + [Authenticating the third-party request](#authenticating-the-third-party-request)
     + [Authorising the third-party request](#authorising-the-third-party-request)
@@ -1550,6 +1551,51 @@ curl -s -E /tmp/x509up_u1000 -X POST -H 'Content-Type: application/macaroon-requ
 Note that the `target` and `targetWithMacaroon` URLs in the response
 JSON object have changed.  In particular, the `targetWithMacaroon` URL
 may be used directly to download the desired file.
+
+### Revoking a macaroon
+
+A macaroon may be revoked, so that dCache rejects any subsequent
+request that presents it.  The client makes a POST request to the
+WebDAV door with the `Content-Type` request header set to
+`application/macaroon-revocation` and a JSON object containing either
+the `macaroon` or the macaroon's Issue ID (`iid`) as the value.
+
+The following example revokes a macaroon.
+
+```console-user
+curl -E /tmp/x509up_u1000 -X POST \
+|        -d '{"macaroon": "MDAxY2[...]l8K"}' \
+|        -H 'Content-Type: application/macaroon-revocation' \
+|        https://dcache.example.org/
+```
+
+A user may only revoke macaroons that dCache issued to that user.
+Administrators may revoke any macaroon.  In addition, an administrator
+may revoke a macaroon by specifying its Issue ID, without providing the
+macaroon itself:
+
+```console-user
+curl -E /tmp/x509up_u1000 -X POST \
+|        -d '{"id": "GaVltWFP"}' \
+|        -H 'Content-Type: application/macaroon-revocation' \
+|        https://dcache.example.org/
+```
+
+A successful revocation request returns status `204`.  Revoking an
+already revoked macaroon also returns `204`.  Otherwise, the response
+describes the problem: `400` if the request is malformed or the
+macaroon is not a valid dCache macaroon, `401` if the request is
+unauthenticated, `403` if the macaroon belongs to another user, `429`
+if the user has revoked too many macaroons and `503` if dCache is
+currently refusing all new revocations because too many macaroons are
+already revoked.  As with requesting a macaroon, the request must use
+an encrypted (TLS) connection.
+
+Revocation is shared between all dCache doors: once revoked, the
+macaroon is rejected everywhere within a few seconds.  An entry is
+removed once the macaroon would have expired anyway.  An administrator
+may un-revoke a macaroon by deleting the corresponding node from the
+`/dcache/macaroons/revoked` Zookeeper path.
 
 
 ## Third-party transfers

@@ -756,6 +756,89 @@ MACAROON=MDA[...]bgK
 curl https://dcache.example.org/?authz=$MACAROON
 ```
 
+## Revoking a macaroon
+
+Revocation is an exceptional measure.  The primary defence against a
+macaroon being misused is the caveats it contains: a macaroon that
+allows just the intended operation, on just the intended path, and
+only for a short time, is much less valuable to an attacker and cannot
+cause much damage.  Macaroons should therefore always be requested
+with the most restrictive caveats that still support the intended
+use-case.  Revocation exists for the cases where those precautions are
+not enough: a macaroon has leaked, was shared with the wrong person or
+should simply stop working before it expires.
+
+A macaroon may be revoked by making a POST request to the WebDAV door
+with the `Content-Type` request header set to
+`application/macaroon-revocation`.  The request body is a JSON object
+with the macaroon as the value of the `macaroon` property.  The request
+must be authenticated and must use TLS.
+
+```console-user
+curl -E /tmp/x509up_u1000 -X POST \
+|        -d '{"macaroon": "MDA[...]bgK"}' \
+|        -H 'Content-Type: application/macaroon-revocation' \
+|        https://dcache.example.org/
+```
+
+A successful request returns status `204`.  Revoking an already
+revoked macaroon also succeeds with status `204`.  The following
+status codes describe problems:
+
+<dl>
+  <dt><tt>400</tt></dt>
+
+  <dd>The request body is not valid JSON, does not contain a macaroon,
+  or the value is not a macaroon that dCache issued.</dd>
+
+  <dt><tt>401</tt></dt>
+
+  <dd>The request is not authenticated.</dd>
+
+  <dt><tt>403</tt></dt>
+
+  <dd>The macaroon was issued to another user.</dd>
+
+  <dt><tt>429</tt></dt>
+
+  <dd>The user has revoked as many macaroons as they are allowed to.</dd>
+
+  <dt><tt>503</tt></dt>
+
+  <dd>dCache is currently refusing all new revocations because too many
+  macaroons are already revoked.</dd>
+</dl>
+
+Only the user to whom the macaroon was issued may revoke it.  An
+administrator may revoke any macaroon.  Administrators may also revoke
+a macaroon by giving its Issue ID instead of the macaroon itself:
+
+```console-user
+curl -E /tmp/x509up_u1000 -X POST \
+|        -d '{"id": "GaVltWFP"}' \
+|        -H 'Content-Type: application/macaroon-revocation' \
+|        https://dcache.example.org/
+```
+
+The Issue ID is the value of the `iid` caveat, as described in the
+[section on caveats](#caveats-supported-by-dcache).  Revoking by Issue
+ID also revokes any copy of the macaroon that shares that Issue ID
+(for example, a copy to which additional caveats were added outside
+dCache).
+
+The list of revoked macaroons is shared between all dCache doors: a
+revoked macaroon is rejected by the WebDAV door and the frontend door
+within a few seconds.  Each entry is removed once the macaroon would
+have expired anyway.
+
+An administrator may list the revoked macaroons and undo a revocation
+using the admin interface of any WebDAV or frontend door:
+
+```console-root
+\s <door> macaroon revocation ls
+\s <door> macaroon revocation rm <iid>
+```
+
 ## Example macaroon use-cases
 
 See [Macaroon Hands-On](macaroons_handson.md) for a few examples on
