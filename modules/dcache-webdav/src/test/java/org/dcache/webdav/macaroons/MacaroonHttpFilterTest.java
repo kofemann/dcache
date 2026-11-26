@@ -38,6 +38,7 @@ import java.io.StringReader;
 import java.time.Duration;
 import java.time.Instant;
 import javax.security.auth.Subject;
+import org.dcache.auth.MacaroonPrincipal;
 import org.dcache.auth.RolePrincipal;
 import org.dcache.auth.UidPrincipal;
 import org.dcache.auth.UserNamePrincipal;
@@ -111,6 +112,20 @@ public class MacaroonHttpFilterTest {
         doRevocation(user(1000, "alice"));
 
         verify(response).sendError(HttpServletResponse.SC_BAD_REQUEST, "Not secure transport");
+    }
+
+    @Test
+    public void shouldRefuseMacaroonRequestAuthenticatedByMacaroon() throws Exception {
+        when(request.getMethod()).thenReturn("POST");
+        when(request.getContentType()).thenReturn("application/macaroon-request");
+        when(request.isSecure()).thenReturn(true);
+        Subject subject = user(1000, "alice");
+        subject.getPrincipals().add(new MacaroonPrincipal(MACAROON_ID));
+
+        doRevocation(subject);
+
+        verify(response).sendError(eq(HttpServletResponse.SC_FORBIDDEN), anyString());
+        verify(processor, never()).buildMacaroon(any(), any(), any());
     }
 
     @Test

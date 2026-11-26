@@ -60,6 +60,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import javax.security.auth.Subject;
+import org.dcache.auth.MacaroonPrincipal;
 import org.dcache.auth.Subjects;
 import org.dcache.auth.attributes.DenyActivityRestriction;
 import org.dcache.auth.attributes.Expiry;
@@ -429,6 +430,14 @@ public class MacaroonHttpFilter implements Filter, CellIdentityAware {
         checkValidRequest(request.isSecure(), "Not secure transport");
         if (Subjects.isNobody(getSubject())) {
             throw new ErrorResponseException(SC_UNAUTHORIZED, "Authentication required");
+        }
+
+        /* The new macaroon would have its own iid, so would survive revocation of the one used
+         * to request it.
+         */
+        if (!getSubject().getPrincipals(MacaroonPrincipal.class).isEmpty()) {
+            throw new ErrorResponseException(SC_FORBIDDEN,
+                  "A macaroon cannot be used to request a macaroon");
         }
 
         MacaroonContext context = buildContext(target, request);

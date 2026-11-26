@@ -702,18 +702,13 @@ caveats.  As each successive caveat either leaves the set of allowed
 operations the same or reduces it, the new macaroon either has the
 same authorisation, or weaker authorisation.
 
-### Adding caveats autonomously
-
 Various libraries exist for handling macaroons.  These libraries may
 be used to create a new macaroon with more caveats.
 
-### Adding caveats with dCache
-
-Another way to create a more restricted macaroon is to use the
-macaroon to request a new macaroon.  Simply use the macaroon to
-authenticate when issuing the HTTP POST request.  All the current
-macaroon's caveats are copied into the new macaroons and any requested
-caveats are added subsequently.
+A macaroon cannot be used to request a new macaroon from dCache: such
+a request is refused with status `403`.  Otherwise, the new macaroon
+would continue to work after the original one was
+[revoked](#revoking-a-macaroon).
 
 ## Using a macaroon
 
